@@ -355,15 +355,18 @@ export default function CanvasEditor() {
     return () => cancelAnimationFrame(frameId)
   }, [drawEditCanvas, drawPreview])
 
-  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    const canvas = e.currentTarget
+  const getCanvasCoordsFromPoint = (clientX: number, clientY: number, canvas: HTMLCanvasElement) => {
     const rect = canvas.getBoundingClientRect()
     const scaleX = canvas.width / rect.width
     const scaleY = canvas.height / rect.height
     return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
+      x: (clientX - rect.left) * scaleX,
+      y: (clientY - rect.top) * scaleY,
     }
+  }
+
+  const getCanvasCoords = (e: React.MouseEvent<HTMLCanvasElement>) => {
+    return getCanvasCoordsFromPoint(e.clientX, e.clientY, e.currentTarget)
   }
 
   const getResizeHandle = (element: CanvasElement, x: number, y: number): ResizeHandle => {
@@ -535,9 +538,12 @@ export default function CanvasEditor() {
         newX = PAGE_WIDTH_PX - MARGIN_PX - selected.width
       }
 
-      // Constrain to canvas
-      newX = Math.max(0, Math.min(PAGE_WIDTH_PX - selected.width, newX))
-      newY = Math.max(0, Math.min(zoneHeight - selected.height, newY))
+      // Images can extend beyond the export frame so the visible canvas acts
+      // like a crop window. Text remains bounded to the printable area.
+      if (selected.type !== "image") {
+        newX = Math.max(0, Math.min(PAGE_WIDTH_PX - selected.width, newX))
+        newY = Math.max(0, Math.min(zoneHeight - selected.height, newY))
+      }
 
       updateElement(selected.id, { x: newX, y: newY })
     }
@@ -572,6 +578,139 @@ export default function CanvasEditor() {
       }
     })
   }, [])
+
+  useEffect(() => {
+    if (!isDragging && !isResizing) return
+
+    const handleWindowMouseMove = (e: MouseEvent) => {
+      const canvas = state.activeZone === "header" ? headerCanvasRef.current : footerCanvasRef.current
+      if (!canvas) return
+
+      const coords = getCanvasCoordsFromPoint(e.clientX, e.clientY, canvas)
+      const selected = getSelectedElement()
+      if (!selected) return
+
+      if (isResizing && resizeHandle) {
+        const dx = coords.x - dragStart.x
+        const dy = coords.y - dragStart.y
+
+        let newX = elementStart.x
+        let newY = elementStart.y
+        let newWidth = elementStart.width
+        let newHeight = elementStart.height
+
+        const aspectRatio = elementStart.width / elementStart.height
+        const preserveRatio = selected.type === "image" ? !e.shiftKey : e.shiftKey
+
+        switch (resizeHandle) {
+          case "se":
+            newWidth = Math.max(50, elementStart.width + dx)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            } else {
+              newHeight = Math.max(50, elementStart.height + dy)
+            }
+            break
+          case "e":
+            newWidth = Math.max(50, elementStart.width + dx)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            }
+            break
+          case "s":
+            newHeight = Math.max(50, elementStart.height + dy)
+            if (preserveRatio) {
+              newWidth = newHeight * aspectRatio
+            }
+            break
+          case "sw":
+            newWidth = Math.max(50, elementStart.width - dx)
+            newX = elementStart.x + (elementStart.width - newWidth)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            } else {
+              newHeight = Math.max(50, elementStart.height + dy)
+            }
+            break
+          case "w":
+            newWidth = Math.max(50, elementStart.width - dx)
+            newX = elementStart.x + (elementStart.width - newWidth)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            }
+            break
+          case "nw":
+            newWidth = Math.max(50, elementStart.width - dx)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            } else {
+              newHeight = Math.max(50, elementStart.height - dy)
+            }
+            newX = elementStart.x + (elementStart.width - newWidth)
+            newY = elementStart.y + (elementStart.height - newHeight)
+            break
+          case "n":
+            newHeight = Math.max(50, elementStart.height - dy)
+            if (preserveRatio) {
+              newWidth = newHeight * aspectRatio
+            }
+            newY = elementStart.y + (elementStart.height - newHeight)
+            break
+          case "ne":
+            newWidth = Math.max(50, elementStart.width + dx)
+            if (preserveRatio) {
+              newHeight = newWidth / aspectRatio
+            } else {
+              newHeight = Math.max(50, elementStart.height - dy)
+            }
+            newY = elementStart.y + (elementStart.height - newHeight)
+            break
+        }
+
+        updateElement(selected.id, { x: newX, y: newY, width: newWidth, height: newHeight })
+      } else if (isDragging) {
+        const dx = coords.x - dragStart.x
+        const dy = coords.y - dragStart.y
+
+        let newX = elementStart.x + dx
+        let newY = elementStart.y + dy
+
+        const centerX = PAGE_WIDTH_PX / 2
+        const elementCenterX = newX + selected.width / 2
+        if (Math.abs(elementCenterX - centerX) < 20) {
+          newX = centerX - selected.width / 2
+        }
+
+        if (Math.abs(newX - MARGIN_PX) < 20) {
+          newX = MARGIN_PX
+        }
+        if (Math.abs(newX + selected.width - (PAGE_WIDTH_PX - MARGIN_PX)) < 20) {
+          newX = PAGE_WIDTH_PX - MARGIN_PX - selected.width
+        }
+
+        if (selected.type !== "image") {
+          newX = Math.max(0, Math.min(PAGE_WIDTH_PX - selected.width, newX))
+          newY = Math.max(0, Math.min(zoneHeight - selected.height, newY))
+        }
+
+        updateElement(selected.id, { x: newX, y: newY })
+      }
+    }
+
+    const handleWindowMouseUp = () => {
+      setIsDragging(false)
+      setIsResizing(false)
+      setResizeHandle(null)
+    }
+
+    window.addEventListener("mousemove", handleWindowMouseMove)
+    window.addEventListener("mouseup", handleWindowMouseUp)
+
+    return () => {
+      window.removeEventListener("mousemove", handleWindowMouseMove)
+      window.removeEventListener("mouseup", handleWindowMouseUp)
+    }
+  }, [dragStart, elementStart, getSelectedElement, isDragging, isResizing, resizeHandle, state.activeZone, updateElement, zoneHeight])
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
@@ -1395,7 +1534,6 @@ export default function CanvasEditor() {
                     onMouseDown={handleMouseDown}
                     onMouseMove={handleMouseMove}
                     onMouseUp={handleMouseUp}
-                    onMouseLeave={handleMouseUp}
                     onDoubleClick={handleDoubleClick}
                   />
 
@@ -1457,7 +1595,7 @@ export default function CanvasEditor() {
                 </div>
               </div>
               <p className="text-xs text-gray-400 mt-2 text-center">
-                Click to select • Double-click text to edit • Drag to move • Backspace to delete
+                Click to select • Double-click text to edit • Drag to move • Drag images past the frame to crop • Backspace to delete
               </p>
             </div>
 
